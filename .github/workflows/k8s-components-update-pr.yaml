@@ -25,7 +25,7 @@ on:
         description: "Maximum number of component PRs to create per workflow run"
         type: number
         required: false
-        default: 5
+        default: 20
       max_release_notes:
         description: "Maximum number of matched release-note entries to include in PR comments"
         type: number
