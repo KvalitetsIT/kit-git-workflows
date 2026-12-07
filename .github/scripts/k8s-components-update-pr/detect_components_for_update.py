@@ -291,23 +291,24 @@ def main() -> None:
         selected_tag = ""
         old_idx = resolve_release_index_by_tag(releases, old_tag)
         latest_idx = resolve_release_index_by_tag(releases, source_tag)
-        if old_idx is not None and latest_idx is not None and latest_idx < old_idx:
-            for idx in range(latest_idx, old_idx):
-                candidate = releases[idx]
-                older = releases[idx + 1]
-                candidate_tag = str(candidate.get("tag_name") or "").strip()
-                older_tag = str(older.get("tag_name") or "").strip()
-                if not candidate_tag or not older_tag:
-                    continue
-                compare_files = get_cached_compare_files(older_tag, candidate_tag)
-                if changed_files_for_component(compare_files, component):
-                    selected_tag = candidate_tag
-                    break
-        else:
-            # Fallback for non-release old tags: keep previous compare behavior.
-            compare_files = get_cached_compare_files(old_tag, source_tag)
+        if old_idx is None or latest_idx is None or latest_idx >= old_idx:
+            print(
+                f"Skipping component '{component}': could not resolve release order for old_tag='{old_tag}' "
+                f"and latest_tag='{source_tag}'."
+            )
+            continue
+
+        for idx in range(latest_idx, old_idx):
+            candidate = releases[idx]
+            older = releases[idx + 1]
+            candidate_tag = str(candidate.get("tag_name") or "").strip()
+            older_tag = str(older.get("tag_name") or "").strip()
+            if not candidate_tag or not older_tag:
+                continue
+            compare_files = get_cached_compare_files(older_tag, candidate_tag)
             if changed_files_for_component(compare_files, component):
-                selected_tag = source_tag
+                selected_tag = candidate_tag
+                break
 
         if not selected_tag:
             continue
