@@ -16,6 +16,7 @@ import subprocess
 import sys
 import uuid
 import hashlib
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +41,9 @@ def fail(message: str) -> None:
 # Why this exists:
 # GitHub compare API returns changed files. We only need file names here.
 def get_compare_files(source_owner: str, source_repo: str, source_tag: str, current_tag: str) -> list[str]:
-    compare = f"{current_tag}...{source_tag}"
+    base = urllib.parse.quote(current_tag, safe="")
+    head = urllib.parse.quote(source_tag, safe="")
+    compare = f"{base}...{head}"
     cmd = ["gh", "api", f"repos/{source_owner}/{source_repo}/compare/{compare}", "--jq", ".files[].filename"]
     result = subprocess.run(cmd, check=False, capture_output=True, text=True)
     if result.returncode != 0:
