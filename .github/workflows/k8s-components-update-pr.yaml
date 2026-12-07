@@ -108,15 +108,18 @@ jobs:
           fetch_ref="${FETCH_REF}"
           if [[ -z "${fetch_ref}" ]]; then
             workflow_ref="${GITHUB_WORKFLOW_REF:-}"
-            if [[ "${workflow_ref}" == *@refs/heads/* ]]; then
-              fetch_ref="${workflow_ref##*@refs/heads/}"
-            elif [[ "${workflow_ref}" == *@refs/tags/* ]]; then
-              fetch_ref="${workflow_ref##*@refs/tags/}"
+            if [[ "${workflow_ref}" == *@* ]]; then
+              fetch_ref="${workflow_ref##*@}"
+              if [[ "${fetch_ref}" == refs/heads/* ]]; then
+                fetch_ref="${fetch_ref#refs/heads/}"
+              elif [[ "${fetch_ref}" == refs/tags/* ]]; then
+                fetch_ref="${fetch_ref#refs/tags/}"
+              fi
             fi
           fi
           if [[ -z "${fetch_ref}" ]]; then
-            fetch_ref="main"
-            echo "::warning::Could not resolve workflow ref; falling back to '${fetch_ref}'."
+            echo "::error::Could not resolve helper script ref. Set 'workflow_scripts_ref' explicitly."
+            exit 1
           fi
           echo "Using workflow helper scripts ref: ${fetch_ref}"
           scripts_dir="${RUNNER_TEMP}/k8s-components-update-pr-scripts"
