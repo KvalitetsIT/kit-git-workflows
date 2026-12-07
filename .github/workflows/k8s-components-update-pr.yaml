@@ -17,10 +17,10 @@ on:
         type: string
         required: true
       workflow_scripts_ref:
-        description: "Optional branch or tag in KvalitetsIT/kit-git-workflows used when downloading workflow helper scripts"
+        description: "Branch or tag in KvalitetsIT/kit-git-workflows used when downloading workflow helper scripts"
         type: string
         required: false
-        default: ""
+        default: "main"
       max_prs_per_run:
         description: "Maximum number of component PRs to create per workflow run"
         type: number
@@ -107,18 +107,7 @@ jobs:
           workflow_repo="KvalitetsIT/kit-git-workflows"
           fetch_ref="${FETCH_REF}"
           if [[ -z "${fetch_ref}" ]]; then
-            workflow_ref="${GITHUB_WORKFLOW_REF:-}"
-            if [[ "${workflow_ref}" == *@* ]]; then
-              fetch_ref="${workflow_ref##*@}"
-              if [[ "${fetch_ref}" == refs/heads/* ]]; then
-                fetch_ref="${fetch_ref#refs/heads/}"
-              elif [[ "${fetch_ref}" == refs/tags/* ]]; then
-                fetch_ref="${fetch_ref#refs/tags/}"
-              fi
-            fi
-          fi
-          if [[ -z "${fetch_ref}" ]]; then
-            echo "::error::Could not resolve helper script ref. Set 'workflow_scripts_ref' explicitly."
+            echo "::error::Assumption failed: workflow_scripts_ref must be set."
             exit 1
           fi
           echo "Using workflow helper scripts ref: ${fetch_ref}"
