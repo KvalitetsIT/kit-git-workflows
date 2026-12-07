@@ -10,13 +10,14 @@ It writes:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import uuid
-import hashlib
 import urllib.parse
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -32,23 +33,91 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from component_update_shared import normalize_component_path, normalize_repo_ref
 
+DEFAULT_PR_TITLE_TEMPLATE = "Update {component} ({old_tag} => {new_tag})"
+
+
+@dataclass(frozen=True)
+class Config:
+    source_owner: str
+    source_repo: str
+    latest_tag: str
+    target_repo_url: str
+    values_file_path: str
+    max_prs_per_run: int
+    pr_title_template: str
+    verbose: bool
+
+
+@dataclass(frozen=True)
+class ComponentSource:
+    component: str
+    old_tag: str
+
 
 def fail(message: str) -> None:
     print(f"Error: {message}", file=sys.stderr)
     sys.exit(1)
 
 
-# Why this exists:
-# GitHub compare API returns changed files. We only need file names here.
-def get_compare_files(source_owner: str, source_repo: str, source_tag: str, current_tag: str) -> list[str]:
-    base = urllib.parse.quote(current_tag, safe="")
-    head = urllib.parse.quote(source_tag, safe="")
-    compare = f"{base}...{head}"
-    cmd = ["gh", "api", f"repos/{source_owner}/{source_repo}/compare/{compare}", "--jq", ".files[].filename"]
+def read_required_env(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    if not value:
+        fail(f"Missing required environment variable: {name}")
+    return value
+
+
+def read_non_negative_int_env(name: str, default: int) -> int:
+    raw = os.getenv(name, str(default)).strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        fail(f"Environment variable {name} must be an integer. Got: '{raw}'.")
+    if value < 0:
+        fail(f"Environment variable {name} must be >= 0. Got: {value}.")
+    return value
+
+
+def load_config() -> Config:
+    return Config(
+        source_owner=read_required_env("SOURCE_OWNER"),
+        source_repo=read_required_env("SOURCE_REPO"),
+        latest_tag=read_required_env("NEW_TARGET_REVISION"),
+        target_repo_url=read_required_env("TARGET_REPO_URL"),
+        values_file_path=read_required_env("PROD_APP_OF_APPS_FILE_PATH"),
+        max_prs_per_run=read_non_negative_int_env("MAX_PRS_PER_RUN", 0),
+        pr_title_template=os.getenv("PR_TITLE_TEMPLATE", DEFAULT_PR_TITLE_TEMPLATE),
+        verbose=os.getenv("VERBOSE", "").strip().lower() == "1",
+    )
+
+
+def gh_api_text(path: str, *, error_message: str, jq: str | None = None) -> str:
+    cmd = ["gh", "api", path]
+    if jq:
+        cmd.extend(["--jq", jq])
     result = subprocess.run(cmd, check=False, capture_output=True, text=True)
     if result.returncode != 0:
-        fail(result.stderr.strip() or "Failed to fetch compare data from GitHub API.")
-    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        fail(result.stderr.strip() or error_message)
+    return result.stdout
+
+
+def gh_api_json(path: str, *, error_message: str) -> Any:
+    output = gh_api_text(path, error_message=error_message)
+    try:
+        return json.loads(output or "null")
+    except json.JSONDecodeError:
+        fail(f"{error_message} Invalid JSON response.")
+
+
+def get_compare_files(source_owner: str, source_repo: str, head_tag: str, base_tag: str) -> list[str]:
+    encoded_base = urllib.parse.quote(base_tag, safe="")
+    encoded_head = urllib.parse.quote(head_tag, safe="")
+    compare = f"{encoded_base}...{encoded_head}"
+    output = gh_api_text(
+        f"repos/{source_owner}/{source_repo}/compare/{compare}",
+        error_message="Failed to fetch compare data from GitHub API.",
+        jq=".files[].filename",
+    )
+    return [line.strip() for line in output.splitlines() if line.strip()]
 
 
 def list_releases_until_tags(source_owner: str, source_repo: str, stop_tags: set[str]) -> list[dict[str, Any]]:
@@ -56,14 +125,10 @@ def list_releases_until_tags(source_owner: str, source_repo: str, stop_tags: set
     page = 1
     unresolved = {tag for tag in stop_tags if tag}
     while True:
-        cmd = ["gh", "api", f"repos/{source_owner}/{source_repo}/releases?per_page=100&page={page}"]
-        result = subprocess.run(cmd, check=False, capture_output=True, text=True)
-        if result.returncode != 0:
-            fail(result.stderr.strip() or "Failed to fetch releases from GitHub API.")
-        try:
-            chunk = json.loads(result.stdout or "[]")
-        except json.JSONDecodeError:
-            fail("Invalid JSON while reading releases from GitHub API.")
+        chunk = gh_api_json(
+            f"repos/{source_owner}/{source_repo}/releases?per_page=100&page={page}",
+            error_message="Failed to fetch releases from GitHub API.",
+        )
         if not isinstance(chunk, list):
             fail("Unexpected releases API response format.")
 
@@ -116,14 +181,10 @@ def list_open_pr_titles(owner: str, repo: str) -> set[str]:
     titles: set[str] = set()
     page = 1
     while True:
-        cmd = ["gh", "api", f"repos/{owner}/{repo}/pulls?state=open&per_page=100&page={page}"]
-        result = subprocess.run(cmd, check=False, capture_output=True, text=True)
-        if result.returncode != 0:
-            fail(result.stderr.strip() or "Failed to fetch open pull requests from GitHub API.")
-        try:
-            pulls = json.loads(result.stdout or "[]")
-        except json.JSONDecodeError:
-            fail("Invalid JSON while reading open pull requests from GitHub API.")
+        pulls = gh_api_json(
+            f"repos/{owner}/{repo}/pulls?state=open&per_page=100&page={page}",
+            error_message="Failed to fetch open pull requests from GitHub API.",
+        )
         if not isinstance(pulls, list):
             fail("Unexpected pull requests API response format.")
         for pr in pulls:
@@ -184,152 +245,189 @@ def changed_files_for_component(compare_files: list[str], component: str) -> lis
     return [filename for filename in compare_files if filename == component or filename.startswith(component + "/")]
 
 
-def main() -> None:
-    source_owner = os.getenv("SOURCE_OWNER", "").strip()
-    source_repo = os.getenv("SOURCE_REPO", "").strip()
-    source_tag = os.getenv("NEW_TARGET_REVISION", "").strip()
-    target_repo_url = os.getenv("TARGET_REPO_URL", "").strip()
-    values_file_path = os.getenv("PROD_APP_OF_APPS_FILE_PATH", "").strip()
-    max_prs_raw = os.getenv("MAX_PRS_PER_RUN", "0").strip()
-    max_prs_per_run = int(max_prs_raw) if max_prs_raw.isdigit() else 0
-    pr_title_template = os.getenv("PR_TITLE_TEMPLATE", "Update {component} ({old_tag} => {new_tag})")
-    verbose = os.getenv("VERBOSE", "").lower() == "1"
+def parse_component_sources(source_entries: list[dict[str, str]], target_repo_ref: str) -> list[ComponentSource]:
+    sources: list[ComponentSource] = []
+    for entry in source_entries:
+        if normalize_repo_ref(entry["repo_url"]) != target_repo_ref:
+            continue
+        old_tag = entry["target_revision"].strip()
+        component = normalize_component_path(entry["path"])
+        if not old_tag or not component:
+            continue
+        sources.append(ComponentSource(component=component, old_tag=old_tag))
+    return sources
 
-    required_env = {
-        "SOURCE_OWNER": source_owner,
-        "SOURCE_REPO": source_repo,
-        "NEW_TARGET_REVISION": source_tag,
-        "TARGET_REPO_URL": target_repo_url,
-        "PROD_APP_OF_APPS_FILE_PATH": values_file_path,
-    }
-    missing = [name for name, value in required_env.items() if not value]
-    if missing:
-        fail(f"Missing required environment variable(s): {', '.join(missing)}")
 
+def read_yaml_file(values_file_path: str) -> Any:
     values_path = Path(values_file_path)
     if not values_path.exists():
         fail(f"Values file not found: {values_file_path}")
-
     try:
-        yaml_data = yaml.safe_load(values_path.read_text(encoding="utf-8")) or {}
+        return yaml.safe_load(values_path.read_text(encoding="utf-8")) or {}
     except Exception as exc:  # noqa: BLE001
         fail(f"Could not parse YAML file '{values_file_path}': {exc}")
 
-    source_entries = collect_source_entries(yaml_data)
-    target_repo_ref = normalize_repo_ref(target_repo_url)
-    target_owner, target_repo = resolve_target_repo_identity()
-    open_pr_titles = list_open_pr_titles(target_owner, target_repo)
 
-    old_tags = {
-        entry["target_revision"].strip()
-        for entry in source_entries
-        if normalize_repo_ref(entry["repo_url"]) == target_repo_ref and entry["target_revision"].strip()
-    }
-    releases = list_releases_until_tags(source_owner, source_repo, old_tags | {source_tag})
-    release_index_by_tag = {
+def build_release_index_by_tag(releases: list[dict[str, Any]], latest_tag: str) -> dict[str, int]:
+    index = {
         str(item.get("tag_name") or "").strip(): idx
         for idx, item in enumerate(releases)
         if str(item.get("tag_name") or "").strip()
     }
-    if source_tag not in release_index_by_tag:
+    if latest_tag not in index:
         fail(
             "Assumption failed: latest release tag from /releases/latest must exist in /releases list. "
-            f"Missing tag: '{source_tag}'."
+            f"Missing tag: '{latest_tag}'."
         )
+    return index
+
+
+def resolve_selected_tag(
+    *,
+    releases: list[dict[str, Any]],
+    release_index_by_tag: dict[str, int],
+    latest_tag: str,
+    old_tag: str,
+    component: str,
+    source_owner: str,
+    source_repo: str,
+    compare_cache: dict[tuple[str, str], list[str]],
+) -> str:
+    old_idx = release_index_by_tag.get(old_tag)
+    if old_idx is None:
+        fail(
+            "Assumption failed: component old_tag must exist as a release tag in source repository. "
+            f"component='{component}', old_tag='{old_tag}'."
+        )
+
+    latest_idx = release_index_by_tag[latest_tag]
+    if latest_idx >= old_idx:
+        fail(
+            "Assumption failed: latest release must be newer than component old_tag. "
+            f"component='{component}', old_tag='{old_tag}', latest_tag='{latest_tag}'."
+        )
+
+    for idx in range(latest_idx, old_idx):
+        candidate = releases[idx]
+        older = releases[idx + 1]
+        candidate_tag = str(candidate.get("tag_name") or "").strip()
+        older_tag = str(older.get("tag_name") or "").strip()
+        if not candidate_tag or not older_tag:
+            continue
+
+        cache_key = (older_tag, candidate_tag)
+        compare_files = compare_cache.get(cache_key)
+        if compare_files is None:
+            compare_files = get_compare_files(source_owner, source_repo, candidate_tag, older_tag)
+            compare_cache[cache_key] = compare_files
+        if changed_files_for_component(compare_files, component):
+            return candidate_tag
+    return ""
+
+
+def build_component_payload(
+    *,
+    source_owner: str,
+    source_repo: str,
+    component: str,
+    old_tag: str,
+    new_tag: str,
+    releases_by_tag: dict[str, dict[str, Any]],
+    compare_cache: dict[tuple[str, str], list[str]],
+) -> dict[str, Any]:
+    cache_key = (old_tag, new_tag)
+    transition_files = compare_cache.get(cache_key)
+    if transition_files is None:
+        transition_files = get_compare_files(source_owner, source_repo, new_tag, old_tag)
+        compare_cache[cache_key] = transition_files
+
+    compare_url = f"https://github.com/{source_owner}/{source_repo}/compare/{old_tag}...{new_tag}"
+    path_diff_links = [
+        {
+            "filename": filename,
+            "compare_sha256_url": f"{compare_url}#diff-{hashlib.sha256(filename.encode()).hexdigest()}",
+        }
+        for filename in changed_files_for_component(transition_files, component)
+    ]
+
+    release = releases_by_tag.get(new_tag) or {}
+    return {
+        "component_name": component,
+        "old_tag": old_tag,
+        "new_tag": new_tag,
+        "release_name": str(release.get("name") or ""),
+        "release_url": str(release.get("html_url") or ""),
+        "compare_url": compare_url,
+        "path_diff_links": path_diff_links,
+    }
+
+
+def main() -> None:
+    config = load_config()
+    yaml_data = read_yaml_file(config.values_file_path)
+    all_source_entries = collect_source_entries(yaml_data)
+    target_repo_ref = normalize_repo_ref(config.target_repo_url)
+    component_sources = parse_component_sources(all_source_entries, target_repo_ref)
+
+    target_owner, target_repo = resolve_target_repo_identity()
+    open_pr_titles = list_open_pr_titles(target_owner, target_repo)
+    old_tags = {source.old_tag for source in component_sources}
+    releases = list_releases_until_tags(config.source_owner, config.source_repo, old_tags | {config.latest_tag})
+    release_index_by_tag = build_release_index_by_tag(releases, config.latest_tag)
     releases_by_tag = {str(item.get("tag_name") or ""): item for item in releases}
     compare_cache: dict[tuple[str, str], list[str]] = {}
-
-    def get_cached_compare_files(base_tag: str, head_tag: str) -> list[str]:
-        cache_key = (base_tag, head_tag)
-        cached = compare_cache.get(cache_key)
-        if cached is not None:
-            return cached
-        files = get_compare_files(source_owner, source_repo, head_tag, base_tag)
-        compare_cache[cache_key] = files
-        return files
 
     changed_components: list[dict[str, Any]] = []
     seen_components: set[str] = set()
 
-    for entry in source_entries:
-        repo_ref = normalize_repo_ref(entry["repo_url"])
-        if repo_ref != target_repo_ref:
-            continue
-        old_tag = entry["target_revision"].strip()
-        component = normalize_component_path(entry["path"])
-        if not old_tag or not component or component in seen_components or old_tag == source_tag:
+    for source in component_sources:
+        if source.component in seen_components or source.old_tag == config.latest_tag:
             continue
 
-        selected_tag = ""
-        old_idx = release_index_by_tag.get(old_tag)
-        latest_idx = release_index_by_tag[source_tag]
-        if old_idx is None:
-            fail(
-                "Assumption failed: component old_tag must exist as a release tag in source repository. "
-                f"component='{component}', old_tag='{old_tag}'."
-            )
-        if latest_idx >= old_idx:
-            fail(
-                "Assumption failed: latest release must be newer than component old_tag. "
-                f"component='{component}', old_tag='{old_tag}', latest_tag='{source_tag}'."
-            )
-
-        for idx in range(latest_idx, old_idx):
-            candidate = releases[idx]
-            older = releases[idx + 1]
-            candidate_tag = str(candidate.get("tag_name") or "").strip()
-            older_tag = str(older.get("tag_name") or "").strip()
-            if not candidate_tag or not older_tag:
-                continue
-            compare_files = get_cached_compare_files(older_tag, candidate_tag)
-            if changed_files_for_component(compare_files, component):
-                selected_tag = candidate_tag
-                break
-
+        selected_tag = resolve_selected_tag(
+            releases=releases,
+            release_index_by_tag=release_index_by_tag,
+            latest_tag=config.latest_tag,
+            old_tag=source.old_tag,
+            component=source.component,
+            source_owner=config.source_owner,
+            source_repo=config.source_repo,
+            compare_cache=compare_cache,
+        )
         if not selected_tag:
             continue
 
-        expected_title = render_title_template(pr_title_template, component, old_tag, selected_tag)
+        expected_title = render_title_template(config.pr_title_template, source.component, source.old_tag, selected_tag)
         if expected_title in open_pr_titles:
             continue
-        if max_prs_per_run > 0 and len(changed_components) >= max_prs_per_run:
+        if config.max_prs_per_run > 0 and len(changed_components) >= config.max_prs_per_run:
             break
 
-        compare_url = f"https://github.com/{source_owner}/{source_repo}/compare/{old_tag}...{selected_tag}"
-        transition_files = get_cached_compare_files(old_tag, selected_tag)
-        path_diff_links = [
-            {
-                "filename": filename,
-                "compare_sha256_url": f"{compare_url}#diff-{hashlib.sha256(filename.encode()).hexdigest()}",
-            }
-            for filename in changed_files_for_component(transition_files, component)
-        ]
-        selected_release = releases_by_tag.get(selected_tag) or {}
         changed_components.append(
-            {
-                "component_name": component,
-                "old_tag": old_tag,
-                "new_tag": selected_tag,
-                "release_name": str(selected_release.get("name") or ""),
-                "release_url": str(selected_release.get("html_url") or ""),
-                "compare_url": compare_url,
-                "path_diff_links": path_diff_links,
-            }
+            build_component_payload(
+                source_owner=config.source_owner,
+                source_repo=config.source_repo,
+                component=source.component,
+                old_tag=source.old_tag,
+                new_tag=selected_tag,
+                releases_by_tag=releases_by_tag,
+                compare_cache=compare_cache,
+            )
         )
-        seen_components.add(component)
+        seen_components.add(source.component)
 
     if not changed_components:
         fail(
             "No eligible components found in k8s-components compare flow for "
-            f"prod-app-of-apps file '{values_file_path}'."
+            f"prod-app-of-apps file '{config.values_file_path}'."
         )
 
     write_output("changed_components_count", str(len(changed_components)))
     write_output("changed_components_json", json.dumps(changed_components, separators=(",", ":")))
 
-    if verbose:
-        print(f"Detected source entries: {len(source_entries)}")
-        print(f"Target repo matches: {sum(1 for e in source_entries if normalize_repo_ref(e['repo_url']) == target_repo_ref)}")
+    if config.verbose:
+        print(f"Detected source entries: {len(all_source_entries)}")
+        print(f"Target repo matches: {len(component_sources)}")
         print(f"Changed components: {len(changed_components)}")
 
 
