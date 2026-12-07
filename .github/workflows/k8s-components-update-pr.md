@@ -14,7 +14,7 @@ Default `repoURL` match value:
 1. Resolves the source repository from `source_repo_url`.
 2. Fetches the newest release metadata.
 3. Uses the configured app-of-apps prod file path as the source of component candidates.
-4. For each candidate component, compares old tag in the configured prod app-of-apps file against newest release tag and checks whether files under the component `path` changed.
+4. For each candidate component, walks release-to-release diffs newer than the current tag and selects the newest release where files under the component `path` actually changed.
 5. Creates one pull request per qualifying component (up to `max_prs_per_run`, default `5`) with compare links.
 6. Fails the run when no qualifying component changes are found.
 
@@ -22,7 +22,7 @@ Default `repoURL` match value:
 
 - Supports both `source` and `sources[]` Argo formats.
 - Candidate components are read from `prod-app-of-apps-file-path` on `target_branch` (required input).
-- A component is selected only when compare `<old_tag>...<new_tag>` contains changed files under that component `path`.
+- A component is selected only when at least one newer release has path changes under that component, and `new_tag` is set to the newest such release (not necessarily the newest overall release).
 - PR body includes the full compare link and per-file SHA-256 compare anchor links.
 - PR body includes one organization-wide search link for merged PRs that share the same labels as the created PR.
 - PR title includes component and version transition, for example `Update cert-manager (26.05.3 => 26.11.7)`.

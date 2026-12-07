@@ -48,6 +48,38 @@ def get_compare_files(source_owner: str, source_repo: str, source_tag: str, curr
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
+def list_releases_until_tags(source_owner: str, source_repo: str, stop_tags: set[str]) -> list[dict[str, Any]]:
+    releases: list[dict[str, Any]] = []
+    page = 1
+    unresolved = {tag for tag in stop_tags if tag}
+    while True:
+        cmd = [
+            "gh",
+            "api",
+            f"repos/{source_owner}/{source_repo}/releases",
+            "-f",
+            "per_page=100",
+            "-f",
+            f"page={page}",
+        ]
+        result = subprocess.run(cmd, check=False, capture_output=True, text=True)
+        if result.returncode != 0:
+            fail(result.stderr.strip() or "Failed to fetch releases from GitHub API.")
+        try:
+            chunk = json.loads(result.stdout or "[]")
+        except json.JSONDecodeError:
+            fail("Invalid JSON while reading releases from GitHub API.")
+        if not isinstance(chunk, list):
+            fail("Unexpected releases API response format.")
+
+        releases.extend(chunk)
+        unresolved.difference_update(str(item.get("tag_name") or "") for item in chunk)
+        if not unresolved or len(chunk) < 100:
+            break
+        page += 1
+    return releases
+
+
 def write_output(name: str, value: str) -> None:
     output_file = os.environ.get("GITHUB_OUTPUT", "").strip()
     if not output_file:
@@ -163,6 +195,10 @@ def build_entry(source: dict[str, Any]) -> dict[str, str] | None:
     return {"repo_url": repo_url, "target_revision": target_revision, "path": path_value}
 
 
+def changed_files_for_component(compare_files: list[str], component: str) -> list[str]:
+    return [filename for filename in compare_files if filename == component or filename.startswith(component + "/")]
+
+
 def main() -> None:
     source_owner = os.getenv("SOURCE_OWNER", "").strip()
     source_repo = os.getenv("SOURCE_REPO", "").strip()
@@ -199,7 +235,28 @@ def main() -> None:
     target_owner, target_repo = resolve_target_repo_identity()
     open_pr_titles = list_open_pr_titles(target_owner, target_repo)
 
-    changed_components: list[dict[str, str]] = []
+    old_tags = {
+        entry["target_revision"].strip()
+        for entry in source_entries
+        if normalize_repo_ref(entry["repo_url"]) == target_repo_ref and entry["target_revision"].strip()
+    }
+    releases = list_releases_until_tags(source_owner, source_repo, old_tags | {source_tag})
+    releases_by_tag = {str(item.get("tag_name") or ""): item for item in releases}
+    release_index_by_tag = {
+        str(item.get("tag_name") or ""): idx for idx, item in enumerate(releases) if str(item.get("tag_name") or "")
+    }
+    compare_cache: dict[tuple[str, str], list[str]] = {}
+
+    def get_cached_compare_files(base_tag: str, head_tag: str) -> list[str]:
+        cache_key = (base_tag, head_tag)
+        cached = compare_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        files = get_compare_files(source_owner, source_repo, head_tag, base_tag)
+        compare_cache[cache_key] = files
+        return files
+
+    changed_components: list[dict[str, Any]] = []
     seen_components: set[str] = set()
 
     for entry in source_entries:
@@ -211,29 +268,53 @@ def main() -> None:
         if not old_tag or not component or component in seen_components or old_tag == source_tag:
             continue
 
-        compare_url = f"https://github.com/{source_owner}/{source_repo}/compare/{old_tag}...{source_tag}"
-        compare_files = get_compare_files(source_owner, source_repo, source_tag, old_tag)
-        if not any(f == component or f.startswith(component + "/") for f in compare_files):
+        selected_tag = ""
+        old_idx = release_index_by_tag.get(old_tag)
+        latest_idx = release_index_by_tag.get(source_tag)
+        if old_idx is not None and latest_idx is not None and latest_idx < old_idx:
+            for idx in range(latest_idx, old_idx):
+                candidate = releases[idx]
+                older = releases[idx + 1]
+                candidate_tag = str(candidate.get("tag_name") or "").strip()
+                older_tag = str(older.get("tag_name") or "").strip()
+                if not candidate_tag or not older_tag:
+                    continue
+                compare_files = get_cached_compare_files(older_tag, candidate_tag)
+                if changed_files_for_component(compare_files, component):
+                    selected_tag = candidate_tag
+                    break
+        else:
+            # Fallback for non-release old tags: keep previous compare behavior.
+            compare_files = get_cached_compare_files(old_tag, source_tag)
+            if changed_files_for_component(compare_files, component):
+                selected_tag = source_tag
+
+        if not selected_tag:
             continue
 
-        expected_title = render_title_template(pr_title_template, component, old_tag, source_tag)
+        expected_title = render_title_template(pr_title_template, component, old_tag, selected_tag)
         if expected_title in open_pr_titles:
             continue
         if max_prs_per_run > 0 and len(changed_components) >= max_prs_per_run:
             break
 
+        compare_url = f"https://github.com/{source_owner}/{source_repo}/compare/{old_tag}...{selected_tag}"
+        transition_files = get_cached_compare_files(old_tag, selected_tag)
         path_diff_links = [
             {
                 "filename": filename,
                 "compare_sha256_url": f"{compare_url}#diff-{hashlib.sha256(filename.encode()).hexdigest()}",
             }
-            for filename in compare_files
-            if filename == component or filename.startswith(component + "/")
+            for filename in changed_files_for_component(transition_files, component)
         ]
+        selected_release = releases_by_tag.get(selected_tag) or {}
         changed_components.append(
             {
                 "component_name": component,
                 "old_tag": old_tag,
+                "new_tag": selected_tag,
+                "release_name": str(selected_release.get("name") or ""),
+                "release_url": str(selected_release.get("html_url") or ""),
                 "compare_url": compare_url,
                 "path_diff_links": path_diff_links,
             }

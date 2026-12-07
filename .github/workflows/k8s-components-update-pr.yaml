@@ -205,7 +205,7 @@ jobs:
         env:
           TARGET_REPO_URL: ${{ inputs.source_repo_url }}
           VALUES_PROD_FILE: ${{ inputs['prod-app-of-apps-file-path'] }}
-          NEW_TARGET_REVISION: ${{ needs.prepare.outputs.latest_tag }}
+          NEW_TARGET_REVISION: ${{ matrix.component.new_tag }}
           COMPONENT_NAME: ${{ matrix.component.component_name }}
         run: |
           set -euo pipefail
@@ -229,9 +229,9 @@ jobs:
           COMPARE_URL: ${{ matrix.component.compare_url }}
           PATH_DIFF_LINKS_JSON: ${{ toJson(matrix.component.path_diff_links) }}
           TARGET_REPO_URL: ${{ inputs.source_repo_url }}
-          NEW_TAG: ${{ needs.prepare.outputs.latest_tag }}
-          RELEASE_NAME: ${{ needs.prepare.outputs.release_name }}
-          RELEASE_URL: ${{ needs.prepare.outputs.release_url }}
+          NEW_TAG: ${{ matrix.component.new_tag }}
+          RELEASE_NAME: ${{ matrix.component.release_name }}
+          RELEASE_URL: ${{ matrix.component.release_url }}
           BASE_LABELS: ${{ inputs.pr_labels }}
           AUTOUPDATE_LABEL: AutoUpdate
         run: |
@@ -302,7 +302,7 @@ jobs:
         uses: peter-evans/create-pull-request@v8
         with:
           token: ${{ github.token }}
-          commit-message: "chore: update k8s component ${{ matrix.component.component_name }} to ${{ needs.prepare.outputs.latest_tag }}"
+          commit-message: "chore: update k8s component ${{ matrix.component.component_name }} to ${{ matrix.component.new_tag }}"
           branch: ${{ steps.pr-meta.outputs.branch_name }}
           base: ${{ inputs.target_branch }}
           add-paths: ${{ steps.update.outputs.changed_files }}
@@ -339,7 +339,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TARGET_OWNER: ${{ github.repository_owner }}
           TARGET_REPO: ${{ github.event.repository.name }}
-          EXPECTED_TITLE: "Update ${{ matrix.component.component_name }} (${{ matrix.component.old_tag }} => ${{ needs.prepare.outputs.latest_tag }})"
+          EXPECTED_TITLE: "Update ${{ matrix.component.component_name }} (${{ matrix.component.old_tag }} => ${{ matrix.component.new_tag }})"
         run: |
           set -euo pipefail
           python -I "${RUNNER_TEMP}/k8s-components-update-pr-scripts/find_open_pr_by_title.py"
@@ -351,7 +351,7 @@ jobs:
           SOURCE_REPO: ${{ needs.prepare.outputs.source_repo }}
           COMPONENT_NAME: ${{ matrix.component.component_name }}
           OLD_TAG: ${{ matrix.component.old_tag }}
-          NEW_TAG: ${{ needs.prepare.outputs.latest_tag }}
+          NEW_TAG: ${{ matrix.component.new_tag }}
           TARGET_OWNER: ${{ github.repository_owner }}
           TARGET_REPO: ${{ github.event.repository.name }}
           TARGET_PR_NUMBER: ${{ steps.target-pr.outputs.number }}
