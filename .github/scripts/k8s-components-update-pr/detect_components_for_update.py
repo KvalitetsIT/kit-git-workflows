@@ -184,6 +184,44 @@ def changed_files_for_component(compare_files: list[str], component: str) -> lis
     return [filename for filename in compare_files if filename == component or filename.startswith(component + "/")]
 
 
+def normalize_tag_for_lookup(tag: str) -> str:
+    value = (tag or "").strip()
+    if value.startswith("refs/tags/"):
+        value = value[len("refs/tags/") :]
+    if value.startswith("v") and len(value) > 1 and value[1].isdigit():
+        value = value[1:]
+    return value
+
+
+def resolve_release_index_by_tag(releases: list[dict[str, Any]], tag: str) -> int | None:
+    target = (tag or "").strip()
+    if not target:
+        return None
+
+    exact_idx: dict[str, int] = {}
+    normalized_idx: dict[str, int] = {}
+    ambiguous_normalized: set[str] = set()
+
+    for idx, release in enumerate(releases):
+        release_tag = str(release.get("tag_name") or "").strip()
+        if not release_tag:
+            continue
+        exact_idx.setdefault(release_tag, idx)
+        normalized = normalize_tag_for_lookup(release_tag)
+        if normalized in normalized_idx and normalized_idx[normalized] != idx:
+            ambiguous_normalized.add(normalized)
+        else:
+            normalized_idx.setdefault(normalized, idx)
+
+    if target in exact_idx:
+        return exact_idx[target]
+
+    normalized_target = normalize_tag_for_lookup(target)
+    if normalized_target in ambiguous_normalized:
+        return None
+    return normalized_idx.get(normalized_target)
+
+
 def main() -> None:
     source_owner = os.getenv("SOURCE_OWNER", "").strip()
     source_repo = os.getenv("SOURCE_REPO", "").strip()
@@ -227,9 +265,6 @@ def main() -> None:
     }
     releases = list_releases_until_tags(source_owner, source_repo, old_tags | {source_tag})
     releases_by_tag = {str(item.get("tag_name") or ""): item for item in releases}
-    release_index_by_tag = {
-        str(item.get("tag_name") or ""): idx for idx, item in enumerate(releases) if str(item.get("tag_name") or "")
-    }
     compare_cache: dict[tuple[str, str], list[str]] = {}
 
     def get_cached_compare_files(base_tag: str, head_tag: str) -> list[str]:
@@ -254,8 +289,8 @@ def main() -> None:
             continue
 
         selected_tag = ""
-        old_idx = release_index_by_tag.get(old_tag)
-        latest_idx = release_index_by_tag.get(source_tag)
+        old_idx = resolve_release_index_by_tag(releases, old_tag)
+        latest_idx = resolve_release_index_by_tag(releases, source_tag)
         if old_idx is not None and latest_idx is not None and latest_idx < old_idx:
             for idx in range(latest_idx, old_idx):
                 candidate = releases[idx]
