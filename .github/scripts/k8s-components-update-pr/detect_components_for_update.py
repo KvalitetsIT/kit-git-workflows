@@ -119,13 +119,13 @@ def list_open_pr_titles(owner: str, repo: str) -> set[str]:
         cmd = ["gh", "api", f"repos/{owner}/{repo}/pulls?state=open&per_page=100&page={page}"]
         result = subprocess.run(cmd, check=False, capture_output=True, text=True)
         if result.returncode != 0:
-            break
+            fail(result.stderr.strip() or "Failed to fetch open pull requests from GitHub API.")
         try:
             pulls = json.loads(result.stdout or "[]")
         except json.JSONDecodeError:
-            break
+            fail("Invalid JSON while reading open pull requests from GitHub API.")
         if not isinstance(pulls, list):
-            break
+            fail("Unexpected pull requests API response format.")
         for pr in pulls:
             title = str((pr or {}).get("title") or "")
             if title:
@@ -184,44 +184,6 @@ def changed_files_for_component(compare_files: list[str], component: str) -> lis
     return [filename for filename in compare_files if filename == component or filename.startswith(component + "/")]
 
 
-def normalize_tag_for_lookup(tag: str) -> str:
-    value = (tag or "").strip()
-    if value.startswith("refs/tags/"):
-        value = value[len("refs/tags/") :]
-    if value.startswith("v") and len(value) > 1 and value[1].isdigit():
-        value = value[1:]
-    return value
-
-
-def resolve_release_index_by_tag(releases: list[dict[str, Any]], tag: str) -> int | None:
-    target = (tag or "").strip()
-    if not target:
-        return None
-
-    exact_idx: dict[str, int] = {}
-    normalized_idx: dict[str, int] = {}
-    ambiguous_normalized: set[str] = set()
-
-    for idx, release in enumerate(releases):
-        release_tag = str(release.get("tag_name") or "").strip()
-        if not release_tag:
-            continue
-        exact_idx.setdefault(release_tag, idx)
-        normalized = normalize_tag_for_lookup(release_tag)
-        if normalized in normalized_idx and normalized_idx[normalized] != idx:
-            ambiguous_normalized.add(normalized)
-        else:
-            normalized_idx.setdefault(normalized, idx)
-
-    if target in exact_idx:
-        return exact_idx[target]
-
-    normalized_target = normalize_tag_for_lookup(target)
-    if normalized_target in ambiguous_normalized:
-        return None
-    return normalized_idx.get(normalized_target)
-
-
 def main() -> None:
     source_owner = os.getenv("SOURCE_OWNER", "").strip()
     source_repo = os.getenv("SOURCE_REPO", "").strip()
@@ -264,6 +226,16 @@ def main() -> None:
         if normalize_repo_ref(entry["repo_url"]) == target_repo_ref and entry["target_revision"].strip()
     }
     releases = list_releases_until_tags(source_owner, source_repo, old_tags | {source_tag})
+    release_index_by_tag = {
+        str(item.get("tag_name") or "").strip(): idx
+        for idx, item in enumerate(releases)
+        if str(item.get("tag_name") or "").strip()
+    }
+    if source_tag not in release_index_by_tag:
+        fail(
+            "Assumption failed: latest release tag from /releases/latest must exist in /releases list. "
+            f"Missing tag: '{source_tag}'."
+        )
     releases_by_tag = {str(item.get("tag_name") or ""): item for item in releases}
     compare_cache: dict[tuple[str, str], list[str]] = {}
 
@@ -289,14 +261,18 @@ def main() -> None:
             continue
 
         selected_tag = ""
-        old_idx = resolve_release_index_by_tag(releases, old_tag)
-        latest_idx = resolve_release_index_by_tag(releases, source_tag)
-        if old_idx is None or latest_idx is None or latest_idx >= old_idx:
-            print(
-                f"Skipping component '{component}': could not resolve release order for old_tag='{old_tag}' "
-                f"and latest_tag='{source_tag}'."
+        old_idx = release_index_by_tag.get(old_tag)
+        latest_idx = release_index_by_tag[source_tag]
+        if old_idx is None:
+            fail(
+                "Assumption failed: component old_tag must exist as a release tag in source repository. "
+                f"component='{component}', old_tag='{old_tag}'."
             )
-            continue
+        if latest_idx >= old_idx:
+            fail(
+                "Assumption failed: latest release must be newer than component old_tag. "
+                f"component='{component}', old_tag='{old_tag}', latest_tag='{source_tag}'."
+            )
 
         for idx in range(latest_idx, old_idx):
             candidate = releases[idx]
