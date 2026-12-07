@@ -55,11 +55,23 @@ class ComponentSource:
 
 
 def fail(message: str) -> None:
+    """Context: shared fail-fast path in the detect workflow step.
+
+    Purpose: terminate execution immediately with a clear error message.
+    Input: message (str) describing the violated assumption or runtime error.
+    Output: no return value; exits process with status code 1.
+    """
     print(f"Error: {message}", file=sys.stderr)
     sys.exit(1)
 
 
 def read_required_env(name: str) -> str:
+    """Context: workflow environment parsing in the detect step.
+
+    Purpose: load a required environment variable and fail hard if missing.
+    Input: name (str) of the environment variable.
+    Output: trimmed non-empty environment value (str).
+    """
     value = os.getenv(name, "").strip()
     if not value:
         fail(f"Missing required environment variable: {name}")
@@ -67,6 +79,12 @@ def read_required_env(name: str) -> str:
 
 
 def read_non_negative_int_env(name: str, default: int) -> int:
+    """Context: numeric workflow input parsing for detect configuration.
+
+    Purpose: parse an integer env var and enforce non-negative values.
+    Input: name (str) of env var; default (int) fallback when env var is absent.
+    Output: validated non-negative integer.
+    """
     raw = os.getenv(name, str(default)).strip()
     try:
         value = int(raw)
@@ -78,6 +96,12 @@ def read_non_negative_int_env(name: str, default: int) -> int:
 
 
 def load_config() -> Config:
+    """Context: initialization phase of component-detection workflow logic.
+
+    Purpose: construct the immutable runtime configuration used by all helpers.
+    Input: reads required/optional values from process environment.
+    Output: Config dataclass instance with parsed and validated values.
+    """
     return Config(
         source_owner=read_required_env("SOURCE_OWNER"),
         source_repo=read_required_env("SOURCE_REPO"),
@@ -91,6 +115,12 @@ def load_config() -> Config:
 
 
 def gh_api_text(path: str, *, error_message: str, jq: str | None = None) -> str:
+    """Context: GitHub API calls made by the detect helper script.
+
+    Purpose: execute `gh api` and return raw text output with fail-fast behavior.
+    Input: path (str) API path/query; error_message (str) on failure; jq (optional str) filter.
+    Output: stdout text from `gh api`.
+    """
     cmd = ["gh", "api", path]
     if jq:
         cmd.extend(["--jq", jq])
@@ -101,6 +131,12 @@ def gh_api_text(path: str, *, error_message: str, jq: str | None = None) -> str:
 
 
 def gh_api_json(path: str, *, error_message: str) -> Any:
+    """Context: JSON-based GitHub API reads during detection.
+
+    Purpose: call a GitHub API endpoint and parse JSON safely.
+    Input: path (str) API path/query; error_message (str) for call/parse failures.
+    Output: parsed JSON payload (Any).
+    """
     output = gh_api_text(path, error_message=error_message)
     try:
         return json.loads(output or "null")
@@ -109,6 +145,12 @@ def gh_api_json(path: str, *, error_message: str) -> Any:
 
 
 def get_compare_files(source_owner: str, source_repo: str, head_tag: str, base_tag: str) -> list[str]:
+    """Context: per-release diff inspection when selecting component target tag.
+
+    Purpose: list changed file paths between two release tags.
+    Input: source_owner (str), source_repo (str), head_tag (str), base_tag (str).
+    Output: list of changed file paths (list[str]).
+    """
     encoded_base = urllib.parse.quote(base_tag, safe="")
     encoded_head = urllib.parse.quote(head_tag, safe="")
     compare = f"{encoded_base}...{encoded_head}"
@@ -121,6 +163,12 @@ def get_compare_files(source_owner: str, source_repo: str, head_tag: str, base_t
 
 
 def list_releases_until_tags(source_owner: str, source_repo: str, stop_tags: set[str]) -> list[dict[str, Any]]:
+    """Context: release history loading before component tag selection.
+
+    Purpose: page through releases until all required tags are seen or history ends.
+    Input: source_owner (str), source_repo (str), stop_tags (set[str]).
+    Output: releases in API order (newest first) as list of dict objects.
+    """
     releases: list[dict[str, Any]] = []
     page = 1
     unresolved = {tag for tag in stop_tags if tag}
@@ -141,6 +189,12 @@ def list_releases_until_tags(source_owner: str, source_repo: str, stop_tags: set
 
 
 def write_output(name: str, value: str) -> None:
+    """Context: publishing outputs back to GitHub Actions workflow.
+
+    Purpose: append single-line or multiline-safe values to GITHUB_OUTPUT.
+    Input: name (str) output key; value (str) output value.
+    Output: no return value; writes to output file.
+    """
     output_file = os.environ.get("GITHUB_OUTPUT", "").strip()
     if not output_file:
         fail("GITHUB_OUTPUT is not set")
@@ -157,6 +211,12 @@ def write_output(name: str, value: str) -> None:
 
 
 def render_title_template(template: str, component_name: str, old_tag: str, new_tag: str) -> str:
+    """Context: open-PR deduplication in component detection.
+
+    Purpose: render expected PR title for a component/version transition.
+    Input: template (str), component_name (str), old_tag (str), new_tag (str).
+    Output: rendered PR title (str).
+    """
     return (
         template.replace("{component}", component_name)
         .replace("{old_tag}", old_tag)
@@ -165,6 +225,12 @@ def render_title_template(template: str, component_name: str, old_tag: str, new_
 
 
 def resolve_target_repo_identity() -> tuple[str, str]:
+    """Context: target repository metadata lookup for open PR checks.
+
+    Purpose: determine owner/repo from workflow environment with fallback parsing.
+    Input: reads GITHUB_REPOSITORY_OWNER, GITHUB_REPOSITORY_NAME, GITHUB_REPOSITORY.
+    Output: tuple (owner, repo_name).
+    """
     owner = os.environ.get("GITHUB_REPOSITORY_OWNER", "").strip()
     name = os.environ.get("GITHUB_REPOSITORY_NAME", "").strip()
     repo_full = os.environ.get("GITHUB_REPOSITORY", "").strip()
@@ -176,6 +242,12 @@ def resolve_target_repo_identity() -> tuple[str, str]:
 
 
 def list_open_pr_titles(owner: str, repo: str) -> set[str]:
+    """Context: duplicate PR prevention during detection.
+
+    Purpose: collect titles of all open PRs in the target repository.
+    Input: owner (str) and repo (str) of target repository.
+    Output: set of PR titles (set[str]).
+    """
     if not owner or not repo:
         return set()
     titles: set[str] = set()
@@ -202,6 +274,12 @@ def list_open_pr_titles(owner: str, repo: str) -> set[str]:
 # - source: {repoURL, targetRevision, path}
 # - sources: [{repoURL, targetRevision, path}, ...]
 def collect_source_entries(data: Any) -> list[dict[str, str]]:
+    """Context: parsing app-of-apps YAML to discover candidate component sources.
+
+    Purpose: recursively extract normalized source/sources entries with repo/tag/path.
+    Input: data (Any) parsed YAML object tree.
+    Output: list of source entry dicts containing repo_url, target_revision, path.
+    """
     entries: list[dict[str, str]] = []
 
     def visit(node: Any) -> None:
@@ -233,6 +311,12 @@ def collect_source_entries(data: Any) -> list[dict[str, str]]:
 
 
 def build_entry(source: dict[str, Any]) -> dict[str, str] | None:
+    """Context: entry normalization for source blocks in YAML traversal.
+
+    Purpose: build one normalized source entry or discard incomplete entries.
+    Input: source (dict[str, Any]) with possible repoURL/targetRevision/path fields.
+    Output: normalized dict or None when required fields are missing.
+    """
     repo_url = str(source.get("repoURL", "")).strip()
     target_revision = str(source.get("targetRevision", "")).strip()
     path_value = normalize_component_path(str(source.get("path", "")))
@@ -242,10 +326,22 @@ def build_entry(source: dict[str, Any]) -> dict[str, str] | None:
 
 
 def changed_files_for_component(compare_files: list[str], component: str) -> list[str]:
+    """Context: component-change filtering in compare results.
+
+    Purpose: keep only changed files that belong to a component path.
+    Input: compare_files (list[str]) and component (str) path.
+    Output: filtered file list for that component (list[str]).
+    """
     return [filename for filename in compare_files if filename == component or filename.startswith(component + "/")]
 
 
 def parse_component_sources(source_entries: list[dict[str, str]], target_repo_ref: str) -> list[ComponentSource]:
+    """Context: candidate extraction after YAML source-entry collection.
+
+    Purpose: convert raw source entries into component sources for the target repo only.
+    Input: source_entries (list[dict[str, str]]), target_repo_ref (str).
+    Output: list of ComponentSource records.
+    """
     sources: list[ComponentSource] = []
     for entry in source_entries:
         if normalize_repo_ref(entry["repo_url"]) != target_repo_ref:
@@ -259,6 +355,12 @@ def parse_component_sources(source_entries: list[dict[str, str]], target_repo_re
 
 
 def read_yaml_file(values_file_path: str) -> Any:
+    """Context: input-file loading before detection begins.
+
+    Purpose: read and parse the configured app-of-apps values YAML file.
+    Input: values_file_path (str) path to YAML file in checked-out repository.
+    Output: parsed YAML object (Any), defaulting to empty dict for empty files.
+    """
     values_path = Path(values_file_path)
     if not values_path.exists():
         fail(f"Values file not found: {values_file_path}")
@@ -269,6 +371,12 @@ def read_yaml_file(values_file_path: str) -> Any:
 
 
 def build_release_index_by_tag(releases: list[dict[str, Any]], latest_tag: str) -> dict[str, int]:
+    """Context: release-order calculations for per-component tag selection.
+
+    Purpose: map release tags to list index and assert latest_tag exists in list.
+    Input: releases (list[dict[str, Any]]) and latest_tag (str).
+    Output: mapping {tag: index} where lower index means newer release.
+    """
     index = {
         str(item.get("tag_name") or "").strip(): idx
         for idx, item in enumerate(releases)
@@ -293,6 +401,12 @@ def resolve_selected_tag(
     source_repo: str,
     compare_cache: dict[tuple[str, str], list[str]],
 ) -> str:
+    """Context: core selection logic for component-specific target release.
+
+    Purpose: choose newest release tag with actual component-path changes.
+    Input: release metadata/indexes, latest/old tags, component path, repo identity, compare cache.
+    Output: selected tag (str) or empty string when no matching release change exists.
+    """
     old_idx = release_index_by_tag.get(old_tag)
     if old_idx is None:
         fail(
@@ -335,6 +449,12 @@ def build_component_payload(
     releases_by_tag: dict[str, dict[str, Any]],
     compare_cache: dict[tuple[str, str], list[str]],
 ) -> dict[str, Any]:
+    """Context: workflow matrix payload assembly for one changed component.
+
+    Purpose: construct the output object consumed by downstream PR-creation jobs.
+    Input: source repo identity, component/old/new tags, release metadata map, compare cache.
+    Output: dict with component_name, old_tag, new_tag, release info, compare URL and path links.
+    """
     cache_key = (old_tag, new_tag)
     transition_files = compare_cache.get(cache_key)
     if transition_files is None:
@@ -363,6 +483,12 @@ def build_component_payload(
 
 
 def main() -> None:
+    """Context: script entrypoint executed by the workflow detect step.
+
+    Purpose: detect components needing updates and emit matrix outputs.
+    Input: workflow environment variables and YAML file content.
+    Output: writes changed_components_count and changed_components_json to GITHUB_OUTPUT.
+    """
     config = load_config()
     yaml_data = read_yaml_file(config.values_file_path)
     all_source_entries = collect_source_entries(yaml_data)
