@@ -14,7 +14,7 @@ Default `repoURL` match value:
 1. Resolves the source repository from `source_repo_url`.
 2. Fetches the newest release metadata.
 3. Uses the configured app-of-apps prod file path as the source of component candidates.
-4. For each candidate component, compares old tag in the configured prod app-of-apps file against newest release tag and checks whether files under the component `path` changed.
+4. For each candidate component, walks release-to-release diffs newer than the current tag and selects the newest release where files under the component `path` actually changed.
 5. Creates one pull request per qualifying component (up to `max_prs_per_run`, default `5`) with compare links.
 6. Fails the run when no qualifying component changes are found.
 
@@ -22,11 +22,12 @@ Default `repoURL` match value:
 
 - Supports both `source` and `sources[]` Argo formats.
 - Candidate components are read from `prod-app-of-apps-file-path` on `target_branch` (required input).
-- A component is selected only when compare `<old_tag>...<new_tag>` contains changed files under that component `path`.
+- A component is selected only when at least one newer release has path changes under that component, and `new_tag` is set to the newest such release (not necessarily the newest overall release).
+- The workflow assumes `targetRevision` values in the prod app-of-apps file are exact source release tags; if a tag cannot be resolved in the source release list, the run fails.
 - PR body includes the full compare link and per-file SHA-256 compare anchor links.
 - PR body includes one organization-wide search link for merged PRs that share the same labels as the created PR.
 - PR title includes component and version transition, for example `Update cert-manager (26.05.3 => 26.11.7)`.
-- Python helper scripts are stored under `.github/scripts/k8s-components-update-pr/`, downloaded once from `KvalitetsIT/kit-git-workflows` at `workflow_scripts_ref` (or the currently running workflow ref when omitted), uploaded as an artifact, and consumed by downstream jobs.
+- Python helper scripts are stored under `.github/scripts/k8s-components-update-pr/`, downloaded once from `KvalitetsIT/kit-git-workflows` at `workflow_scripts_ref` (default `main`), uploaded as an artifact, and consumed by downstream jobs.
 - Helper scripts use environment-based parameters with defaults, so they can be reused from other workflows without changing current behavior.
 - Detection and update are split into reusable helper scripts:
   - `detect_components_for_update.py` (finds eligible components)
@@ -81,7 +82,7 @@ jobs:
 | `source_repo_url` | string | Exact repoURL to match in `sources[].repoURL`.      | `git@github.com:KvalitetsIT/k8s-components.git`  | false    |
 | `prod-app-of-apps-file-path` | string | Full path to the app-of-apps `values-prod` file that uses `argocd-apps-chart`. | - | true |
 | `target_branch`   | string | Branch to read app-of-apps values files from and use as PR base.| -                                                 | true     |
-| `workflow_scripts_ref` | string | Optional branch or tag in `KvalitetsIT/kit-git-workflows` used when downloading helper scripts. When omitted, the workflow uses its own running ref. | `""` | false |
+| `workflow_scripts_ref` | string | Branch or tag in `KvalitetsIT/kit-git-workflows` used when downloading helper scripts. | `main` | false |
 | `max_prs_per_run` | number | Maximum number of component PRs to create per run.  | `5`                                               | false    |
 | `max_release_notes` | number | Maximum number of matched release-note entries shown in the PR comment. | `5`                                     | false    |
 | `pr_labels`       | string | Comma-separated additional labels to apply to created PRs. | `""`                                         | false    |
