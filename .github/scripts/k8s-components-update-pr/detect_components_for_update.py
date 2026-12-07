@@ -56,15 +56,7 @@ def list_releases_until_tags(source_owner: str, source_repo: str, stop_tags: set
     page = 1
     unresolved = {tag for tag in stop_tags if tag}
     while True:
-        cmd = [
-            "gh",
-            "api",
-            f"repos/{source_owner}/{source_repo}/releases",
-            "-f",
-            "per_page=100",
-            "-f",
-            f"page={page}",
-        ]
+        cmd = ["gh", "api", f"repos/{source_owner}/{source_repo}/releases?per_page=100&page={page}"]
         result = subprocess.run(cmd, check=False, capture_output=True, text=True)
         if result.returncode != 0:
             fail(result.stderr.strip() or "Failed to fetch releases from GitHub API.")
@@ -124,17 +116,7 @@ def list_open_pr_titles(owner: str, repo: str) -> set[str]:
     titles: set[str] = set()
     page = 1
     while True:
-        cmd = [
-            "gh",
-            "api",
-            f"repos/{owner}/{repo}/pulls",
-            "-f",
-            "state=open",
-            "-f",
-            "per_page=100",
-            "-f",
-            f"page={page}",
-        ]
+        cmd = ["gh", "api", f"repos/{owner}/{repo}/pulls?state=open&per_page=100&page={page}"]
         result = subprocess.run(cmd, check=False, capture_output=True, text=True)
         if result.returncode != 0:
             break
